@@ -7,7 +7,7 @@ const TOKEN = "test-ingest-token-0123456789";
 process.env.SENTINEL_INGEST_TOKEN = TOKEN;
 delete process.env.VERCEL;
 const api = await import("../api/index.ts");
-const { default: app, MemoryStore, RedisStore, setStore, parseIngest } = api;
+const { default: app, MemoryStore, RedisStore, setStore, parseIngest, findRedisRestEnv } = api;
 
 let server: Server;
 let base = "";
@@ -205,4 +205,13 @@ test("RedisStore works end-to-end through the API", async () => {
   } finally {
     fake.close();
   }
+});
+
+test("finds Upstash variables with default, custom-prefixed and Upstash-console names", () => {
+  assert.equal(findRedisRestEnv({ KV_REST_API_URL: "u", KV_REST_API_TOKEN: "t" })?.name, "KV_REST_API_URL");
+  assert.deepEqual(findRedisRestEnv({ STORAGE_KV_REST_API_URL: "u2", STORAGE_KV_REST_API_TOKEN: "t2" }), { url: "u2", token: "t2", name: "STORAGE_KV_REST_API_URL" });
+  assert.equal(findRedisRestEnv({ UPSTASH_REDIS_REST_URL: "u", UPSTASH_REDIS_REST_TOKEN: "t" })?.name, "UPSTASH_REDIS_REST_URL");
+  assert.equal(findRedisRestEnv({ MY_UPSTASH_REDIS_REST_URL: "u", MY_UPSTASH_REDIS_REST_TOKEN: "t" })?.name, "MY_UPSTASH_REDIS_REST_URL");
+  assert.equal(findRedisRestEnv({ REDIS_URL: "redis://x" }), null);
+  assert.equal(findRedisRestEnv({ KV_REST_API_URL: "u" }), null);
 });

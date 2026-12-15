@@ -428,11 +428,36 @@ export class RedisStore implements Store {
   }
 }
 
+/**
+ * Finds Upstash REST credentials. Vercel's integration names them KV_REST_API_URL /
+ * KV_REST_API_TOKEN, optionally with a custom prefix (e.g. STORAGE_KV_REST_API_URL);
+ * Upstash's own console uses UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN.
+ */
+export function findRedisRestEnv(env: NodeJS.ProcessEnv = process.env): { url: string; token: string; name: string } | null {
+  const pairs: [string, string][] = [["KV_REST_API_URL", "KV_REST_API_TOKEN"], ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"]];
+  for (const [u, t] of pairs) if (env[u] && env[t]) return { url: env[u]!, token: env[t]!, name: u };
+  for (const name of Object.keys(env).sort()) {
+    for (const [u, t] of pairs) {
+      if (name.endsWith(`_${u}`)) {
+        const tokenName = name.slice(0, -u.length) + t;
+        if (env[name] && env[tokenName]) return { url: env[name]!, token: env[tokenName]!, name };
+      }
+    }
+  }
+  return null;
+}
+
+/** Names (never values) of storage-related variables, to help diagnose setup problems. */
+function storageEnvNames(): string[] {
+  return Object.keys(process.env).filter((n) => /(REDIS|^KV_|_KV_|UPSTASH)/.test(n)).sort();
+}
+
 let store: Store | null | undefined;
 export function getStore(): Store | null {
   if (store !== undefined) return store;
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  const found = findRedisRestEnv();
+  const url = found?.url;
+  const token = found?.token;
   if (url && token) store = new RedisStore(url, token);
   else if (!process.env.VERCEL) store = new MemoryStore(); // local server: one long-lived process
   else store = null; // serverless without a database: live data is unavailable
@@ -716,6 +741,13 @@ app.get("/api/health", (_req, res) => {
     model: getAI() ? GEMINI_MODEL : null,
     storage: s?.kind ?? null,
     ingestEnabled: !!s && !!ingestToken(),
+    diagnostics: {
+      ingestTokenSet: !!ingestToken(),
+      ingestTokenTooShort: !!process.env.SENTINEL_INGEST_TOKEN && !ingestToken(),
+      redisRestFound: !!findRedisRestEnv(),
+      storageVariables: storageEnvNames(),
+      vercelEnv: process.env.VERCEL_ENV ?? null,
+    },
     time: new Date().toISOString(),
   });
 });
