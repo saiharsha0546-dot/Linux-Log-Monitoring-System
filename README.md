@@ -8,7 +8,7 @@ SentinelLog Pro is a high-performance, production-grade security monitoring plat
 ## 🚀 Key Features
 
 *   **Real-time Log Tailing:** High-performance Bash monitoring engine using `tail -F` for immediate event capture.
-*   **Anomaly Detection Engine:** Python-based multi-threaded regex engine for pattern matching (SSH Brute Force, Sudo violations, Web attacks).
+*   **Anomaly Detection Engine:** Python regex + sliding-window threshold engine (SSH brute force, sudo violations, web attacks, kernel/OOM events) feeding an automated iptables remediation engine.
 *   **AI-Powered Triaging:** Native integration with **Google Gemini (3-Flash)** for automated log analysis and actionable reporting.
 *   **Mission Control Dashboard:** React-based telemetry hub featuring live log streams and system performance metrics.
 *   **SOC-Ready Workflows:** Pre-configured alerting (Webhook/Slack) and incident response playbooks.
@@ -41,22 +41,43 @@ graph TD
 
 ## 📦 Deployment Guide
 
-### 1. Script Configuration
-Ensure your monitoring scripts are executable:
+### 1. Dashboard (local)
 ```bash
-chmod +x scripts/monitor.sh scripts/anomaly_detection.py
+npm install
+cp .env.example .env      # optional: add GEMINI_API_KEY for AI analysis
+npm run dev               # http://localhost:3000 (Vite + API, hot reload)
 ```
-
-### 2. Environment Setup
-Configure your Gemini API key in `.env`:
-```env
-GEMINI_API_KEY="your_api_key_here"
-```
-
-### 3. Execution
-Start the visual dashboard and backend:
+Production build:
 ```bash
-npm run dev
+npm run build             # frontend -> dist/, server -> build/server.cjs
+npm start                 # serves dist/ + API on $PORT (default 3000)
+```
+Without `GEMINI_API_KEY` the AI SOC Analyst still works using the built-in rule-based engine; the report is labelled accordingly.
+
+### 2. Dashboard (Vercel)
+The frontend is deployed as static files and `api/index.ts` runs as a serverless function (`vercel.json` rewrites `/api/*` to it). To enable Gemini, add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) under **Project → Settings → Environment Variables** and redeploy. The key is only read server-side; it is never bundled into the browser code.
+
+### 3. Log monitor (Linux host)
+```bash
+chmod +x scripts/monitor.sh scripts/*.py
+DRY_RUN=1 sudo -E scripts/monitor.sh    # try it first: firewall commands are only logged
+sudo scripts/monitor.sh                 # enforce iptables blocks
+```
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `LOG_FILES` | syslog, auth.log/secure, nginx/apache access logs | Space-separated files to follow |
+| `ALERT_WEBHOOK` | – | Slack-compatible webhook for alerts |
+| `BRUTE_FORCE_THRESHOLD` / `BRUTE_FORCE_WINDOW` | `5` / `60`s | Failed SSH logins per IP before an auto-block |
+| `BLOCK_DURATION_MINUTES` | `30` | How long an IP stays blocked |
+| `SENTINEL_WHITELIST` | – | Comma-separated IPs/CIDRs never blocked (private and loopback ranges are always protected) |
+| `DRY_RUN` | `0` | Log `iptables` commands instead of running them |
+
+Stopping the monitor (Ctrl+C / `systemctl stop`) removes every temporary block it added.
+
+### 4. Tests
+```bash
+npm run lint   # TypeScript type check
+npm test       # API tests + Python detection/remediation tests
 ```
 
 ---

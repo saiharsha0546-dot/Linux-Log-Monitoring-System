@@ -1,55 +1,118 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # SentinelLog Pro - Real-time Log Monitor
-# High-performance log tailing and alert dispatching
+# Tails system logs, prints/dispatches alerts, and feeds every line through
+# the Python detection -> remediation (SOAR) pipeline.
+#
+# Environment variables:
+#   LOG_FILES       space-separated list of log files (default: common syslog/auth/web logs)
+#   ALERT_WEBHOOK   Slack-compatible incoming webhook URL (optional)
+#   DRY_RUN=1       remediation engine only logs firewall commands
 # --------------------------------------------------
+set -uo pipefail
 
-# Configuration
-LOG_FILES=("/var/log/syslog" "/var/log/auth.log" "/var/log/apache2/access.log" "/var/log/nginx/access.log")
-ALERT_WEBHOOK="https://hooks.slack.com/services/YOUR/WEBHOOK/HERE"
-HOSTNAME=$(hostname)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOSTNAME="$(hostname)"
+ALERT_WEBHOOK="${ALERT_WEBHOOK:-}"
+
+if [[ -n "${LOG_FILES:-}" ]]; then
+    read -r -a CANDIDATES <<< "$LOG_FILES"
+else
+    CANDIDATES=(/var/log/syslog /var/log/messages /var/log/auth.log /var/log/secure \
+                /var/log/apache2/access.log /var/log/nginx/access.log)
+fi
+
+# Only follow files we can actually read
+READABLE=()
+for log in "${CANDIDATES[@]}"; do
+    if [[ -r "$log" ]]; then
+        READABLE+=("$log")
+    elif [[ -e "$log" ]]; then
+        echo "[!] Warning: Cannot read $log. Run with sudo?" >&2
+    fi
+done
+
+if [[ ${#READABLE[@]} -eq 0 ]]; then
+    echo "[x] No readable log files found (checked: ${CANDIDATES[*]})." >&2
+    echo "    Set LOG_FILES=\"/path/to/log ...\" or run with sudo." >&2
+    exit 1
+fi
+
+for cmd in tail python3; do
+    command -v "$cmd" >/dev/null 2>&1 || { echo "[x] Required command not found: $cmd" >&2; exit 1; }
+done
 
 echo "[*] SentinelLog Pro Monitoring Started on $HOSTNAME"
-echo "[*] Monitoring: ${LOG_FILES[*]}"
+echo "[*] Monitoring: ${READABLE[*]}"
 
-# Ensure we have permissions
-for log in "${LOG_FILES[@]}"; do
-    if [ ! -r "$log" ]; then
-        echo "[!] Warning: Cannot read $log. Run with sudo?"
-    fi
-done
-
-# Function to dispatch alerts
-send_alert() {
-    local source=$1
-    local message=$2
-    local priority=$3
-
-    echo "[!] ALERT [$priority]: $message"
-    
-    # Example Webhook Dispatch
-    # curl -X POST -H 'Content-type: application/json' --data "{\"text\":\"*[$priority] $source on $HOSTNAME:* $message\"}" $ALERT_WEBHOOK
+json_escape() {
+    python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"
 }
 
-# Main monitoring loop using tail -F (follows rotated files)
-tail -q -F "${LOG_FILES[@]}" | while read -r line; do
-    # 1. Detection: SSH Brute Force
-    if echo "$line" | grep -q "Failed password for"; then
-        IP=$(echo "$line" | grep -oE "\b([0-9]{1,3}\.){3}[0-9]{1,3}\b" | head -1)
-        send_alert "SSH" "Possible Brute Force attempt from $IP" "CRITICAL"
+send_alert() {
+    local source=$1 message=$2 priority=$3
+    echo "[!] ALERT [$priority] $source: $message"
+    if [[ -n "$ALERT_WEBHOOK" ]] && command -v curl >/dev/null 2>&1; then
+        local text
+        text=$(json_escape "*[$priority] $source on $HOSTNAME:* $message")
+        curl -fsS -m 5 -X POST -H 'Content-Type: application/json' \
+             --data "{\"text\": $text}" "$ALERT_WEBHOOK" >/dev/null 2>&1 \
+             || echo "[!] Failed to deliver webhook alert" >&2
     fi
+}
 
-    # 2. Detection: Unauthorized Sudo
-    if echo "$line" | grep -q "user NOT in sudoers"; then
-        USER=$(echo "$line" | grep -oP "user=\K\S+")
-        send_alert "Sudo" "Unauthorized sudo attempt by user: $USER" "HIGH"
-    fi
+process_line() {
+    local line=$1 ip user
+    case "$line" in
+        *"Failed password for"*)
+            ip=$(grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' <<< "$line" | head -n1)
+            send_alert "SSH" "Failed SSH login from ${ip:-unknown}" "WARNING"
+            ;;
+    esac
+    case "$line" in
+        *"user NOT in sudoers"*)
+            # Format: "sudo:    guest : user NOT in sudoers ; TTY=..."
+            user=$(sed -nE 's/.*sudo:[[:space:]]+([^[:space:]]+) : user NOT in sudoers.*/\1/p' <<< "$line")
+            send_alert "Sudo" "Unauthorized sudo attempt by user: ${user:-unknown}" "HIGH"
+            ;;
+    esac
+    case "$line" in
+        *"No space left on device"*|*"disk space low"*)
+            send_alert "System" "Disk space critical" "WARNING"
+            ;;
+    esac
+}
 
-    # 3. Detection: Disk Space Warning
-    if echo "$line" | grep -q "disk space low"; then
-        send_alert "System" "Disk space critical on root partition" "WARNING"
-    fi
+# One long-lived pipeline:
+#   tail -> tee -> (detection | remediation)   [stateful: thresholds, unblock timers]
+#          \--> bash alert loop
+# Running the Python engines once (instead of once per line) keeps brute-force
+# counters and block timers alive and avoids blocking the loop.
+#
+# On SIGINT/SIGTERM only `tail` is stopped: the resulting EOF drains through the
+# pipeline, and the remediation engine removes the firewall rules it added.
+FIFO="$(mktemp -u "${TMPDIR:-/tmp}/sentinel.XXXXXX")"
+mkfifo -m 600 "$FIFO"
 
-    # 4. Pipeline Execution: Bash -> Python Detection -> Python Remediation (SOAR)
-    # This chain allows for real-time detection and automated firewall response
-    echo "$line" | python3 scripts/anomaly_detection.py | python3 scripts/remediation_engine.py
+tail -n 0 -q -F "${READABLE[@]}" > "$FIFO" 2>/dev/null &
+TAIL_PID=$!
+
+tee >(python3 -u "$SCRIPT_DIR/anomaly_detection.py" | python3 -u "$SCRIPT_DIR/remediation_engine.py") < "$FIFO" \
+  | while IFS= read -r line; do
+        process_line "$line"
+    done &
+PIPELINE_PID=$!
+
+cleanup() {
+    trap - INT TERM
+    echo "[*] Stopping monitor..."
+    kill "$TAIL_PID" 2>/dev/null
+}
+trap cleanup INT TERM
+
+# `wait` returns early when a trapped signal arrives; loop until the pipeline is done.
+while kill -0 "$PIPELINE_PID" 2>/dev/null; do
+    wait "$PIPELINE_PID"
 done
+wait  # let the Python engines finish their shutdown
+rm -f "$FIFO"
+echo "[*] Monitor stopped."
