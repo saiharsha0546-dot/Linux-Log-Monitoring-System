@@ -9,7 +9,7 @@
     "start": "NODE_ENV=production node build/server.cjs",
     "clean": "rm -rf dist build",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/api.test.ts && python3 -m unittest discover -s tests -p 'test_*.py'"
+    "test": "tsx --test tests/api.test.ts tests/live.test.ts && python3 -m unittest discover -s tests -p 'test_*.py'"
   },
   "dependencies": {
     "@google/genai": "^1.29.0",

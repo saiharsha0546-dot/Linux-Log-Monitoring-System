@@ -11,6 +11,11 @@ Environment variables:
   BRUTE_FORCE_THRESHOLD  failed SSH logins from one IP before it is HIGH impact (default 5)
   BRUTE_FORCE_WINDOW     sliding window in seconds for the threshold (default 60)
   SENTINEL_DETECT_LOG    log file path (default sentinel_detect.log, "" to disable)
+  HEARTBEAT_INTERVAL     seconds between heartbeat records (default 60, 0 disables)
+
+Besides detections, a {"type": "heartbeat", ...} record with line counts is
+written every HEARTBEAT_INTERVAL seconds so the dashboard knows the monitor is
+alive even when nothing suspicious happens.
 """
 
 import json
@@ -18,12 +23,14 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 
 BRUTE_FORCE_THRESHOLD = int(os.environ.get("BRUTE_FORCE_THRESHOLD", "5"))
 BRUTE_FORCE_WINDOW = float(os.environ.get("BRUTE_FORCE_WINDOW", "60"))
+HEARTBEAT_INTERVAL = float(os.environ.get("HEARTBEAT_INTERVAL", "60"))
 
 IP = r"(?P<ip>(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]+:[0-9a-fA-F:]+)"
 
@@ -106,6 +113,41 @@ class Detector:
         return events
 
 
+class Output:
+    """Thread-safe JSON-lines writer for stdout (detections + heartbeats)."""
+
+    def __init__(self, stream=None):
+        self.stream = stream or sys.stdout
+        self.lock = threading.Lock()
+
+    def write(self, record):
+        with self.lock:
+            self.stream.write(json.dumps(record) + "\n")
+            self.stream.flush()
+
+
+class LineCounter:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.total = 0
+        self.lock = threading.Lock()
+        self.last_total = 0
+        self.last_time = clock()
+
+    def increment(self):
+        with self.lock:
+            self.total += 1
+
+    def heartbeat(self):
+        with self.lock:
+            now = self.clock()
+            elapsed = max(now - self.last_time, 1e-6)
+            rate = (self.total - self.last_total) * 60.0 / elapsed
+            self.last_total, self.last_time = self.total, now
+            return {"type": "heartbeat", "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "lines_per_minute": round(rate, 1), "total_lines": self.total}
+
+
 def main():
     handlers = [logging.StreamHandler(sys.stderr)]
     log_path = os.environ.get("SENTINEL_DETECT_LOG", "sentinel_detect.log")
@@ -118,19 +160,36 @@ def main():
 
     logger.info("Anomaly Detection Engine engaged (brute-force threshold %d in %ss)", BRUTE_FORCE_THRESHOLD, BRUTE_FORCE_WINDOW)
     detector = Detector()
+    out = Output()
+    counter = LineCounter()
+    stop = threading.Event()
+
+    def heartbeat_loop():
+        while not stop.wait(HEARTBEAT_INTERVAL):
+            try:
+                out.write(counter.heartbeat())
+            except (BrokenPipeError, ValueError):
+                return
+
+    if HEARTBEAT_INTERVAL > 0:
+        threading.Thread(target=heartbeat_loop, name="heartbeat", daemon=True).start()
+        out.write(counter.heartbeat())  # announce startup immediately
+
     try:
         for line in sys.stdin:
             if not line.strip():
                 continue
+            counter.increment()
             for event in detector.analyze_line(line):
                 if event["impact"] != "LOW":
                     logger.warning("%s detected (%s): %s", event["category"], event["impact"], event["details"])
-                print(json.dumps(event), flush=True)
+                out.write(event)
     except KeyboardInterrupt:
         pass
     except BrokenPipeError:
         # Downstream consumer went away
         sys.stderr.close()
+    stop.set()
     logger.info("Detection engine disengaged.")
 
 

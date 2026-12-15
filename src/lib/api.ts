@@ -13,11 +13,12 @@ export interface Stats {
 export type Severity = 'CRITICAL' | 'WARNING' | 'INFO';
 
 export interface Alert {
-  id: number;
+  id: number | string;
   type: Severity;
   source: string;
   message: string;
   timestamp: string;
+  host?: string;
 }
 
 export interface Block {
@@ -25,6 +26,37 @@ export interface Block {
   reason: string;
   blockedAt?: string;
   expiry: string;
+  host?: string;
+  dryRun?: boolean;
+}
+
+export interface Host {
+  name: string;
+  lastSeen: string;
+  firstSeen: string;
+  online: boolean;
+  uptimeSeconds?: number;
+  linesPerMinute?: number;
+  totalLines?: number;
+  cpuPercent?: number;
+  dryRun?: boolean;
+  agentVersion?: string;
+}
+
+export interface StorageStatus {
+  configured: boolean;
+  kind: 'memory' | 'redis' | null;
+  ingestEnabled: boolean;
+  error?: string;
+}
+
+export interface Dashboard {
+  mode: 'live' | 'demo';
+  hosts: Host[];
+  storage: StorageStatus;
+  stats: Stats;
+  alerts: Alert[];
+  blocks: Block[];
 }
 
 export interface AnalysisResult {

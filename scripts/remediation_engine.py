@@ -14,6 +14,9 @@ Environment variables:
                           (loopback and private ranges are always protected
                           unless ALLOW_PRIVATE_BLOCKS=1)
   SENTINEL_SOAR_LOG       log file path (default remediation.log, "" to disable)
+  SENTINEL_API_URL / SENTINEL_API_TOKEN
+                          send detections, blocks and heartbeats to the web
+                          dashboard (see sentinel_reporter.py)
 """
 
 import ipaddress
@@ -25,6 +28,11 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta
+
+try:
+    from sentinel_reporter import Reporter
+except ImportError:  # reporter is optional
+    Reporter = None
 
 BLOCK_DURATION_MINUTES = float(os.environ.get("BLOCK_DURATION_MINUTES", "30"))
 DRY_RUN = os.environ.get("DRY_RUN", "0").lower() in ("1", "true", "yes")
@@ -45,13 +53,15 @@ def parse_whitelist(raw):
 
 class RemediationEngine:
     def __init__(self, duration=timedelta(minutes=BLOCK_DURATION_MINUTES), dry_run=DRY_RUN,
-                 whitelist=None, allow_private=ALLOW_PRIVATE_BLOCKS, runner=subprocess.run, clock=datetime.now):
+                 whitelist=None, allow_private=ALLOW_PRIVATE_BLOCKS, runner=subprocess.run, clock=datetime.now,
+                 reporter=None):
         self.duration = duration
         self.dry_run = dry_run
         self.whitelist = whitelist or []
         self.allow_private = allow_private
         self.runner = runner
         self.clock = clock
+        self.reporter = reporter
         self.active_blocks = {}  # ip -> expiry datetime
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -103,11 +113,15 @@ class RemediationEngine:
             if ip in self.active_blocks:
                 self.active_blocks[ip] = expiry
                 logger.info("IP %s already blocked; extended until %s", ip, expiry.isoformat(timespec="seconds"))
+                if self.reporter:
+                    self.reporter.add_block(ip, reason, expiry, dry_run=self.dry_run, extended=True)
                 return True
             if not self._iptables(ip, "-C") and not self._iptables(ip, "-I"):
                 return False
             self.active_blocks[ip] = expiry
         logger.warning("BLOCKED IP: %s | Reason: %s | Until: %s", ip, reason, expiry.isoformat(timespec="seconds"))
+        if self.reporter:
+            self.reporter.add_block(ip, reason, expiry, dry_run=self.dry_run)
         return True
 
     def unblock_ip(self, ip):
@@ -117,6 +131,8 @@ class RemediationEngine:
             self._iptables(ip, "-D")
             del self.active_blocks[ip]
         logger.info("UNBLOCKED IP: %s", ip)
+        if self.reporter:
+            self.reporter.add_unblock(ip, dry_run=self.dry_run)
 
     def expire_blocks(self):
         """Remove every block whose expiry has passed."""
@@ -140,6 +156,12 @@ class RemediationEngine:
     # --- event handling ---------------------------------------------------
 
     def handle_event(self, event):
+        if event.get("type") == "heartbeat":
+            if self.reporter:
+                self.reporter.set_heartbeat(event.get("lines_per_minute"), event.get("total_lines"))
+            return False
+        if self.reporter:
+            self.reporter.add_event(event)
         if event.get("impact") != "HIGH":
             return False
         ip = event.get("ip") or (event.get("details") or {}).get("ip")
@@ -170,7 +192,10 @@ def main():
             print(f"[!] Cannot open {log_path}: {e}", file=sys.stderr)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] SOAR: %(message)s", handlers=handlers)
 
-    engine = RemediationEngine(whitelist=parse_whitelist(os.environ.get("SENTINEL_WHITELIST", "")))
+    reporter = Reporter.from_env(dry_run=DRY_RUN) if Reporter else None
+    engine = RemediationEngine(whitelist=parse_whitelist(os.environ.get("SENTINEL_WHITELIST", "")), reporter=reporter)
+    if reporter:
+        reporter.start()
     if not engine.dry_run and hasattr(os, "geteuid") and os.geteuid() != 0:
         logger.warning("Not running as root: iptables changes will fail. Use sudo or DRY_RUN=1.")
 
@@ -184,6 +209,8 @@ def main():
         pass
     finally:
         engine.shutdown()
+        if reporter:
+            reporter.close()
         logger.info("Remediation engine stopped; all temporary blocks removed.")
 
 

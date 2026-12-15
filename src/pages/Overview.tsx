@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Activity, Ban, Clock, ShieldAlert, ArrowRight, X } from 'lucide-react';
+import { Activity, Ban, Clock, ShieldAlert, ArrowRight, X, Server, PlugZap } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { Card, CardHeader, StatTile, SeverityBadge, EmptyState, Button } from '../components/ui';
+import { Card, CardHeader, StatTile, SeverityBadge, EmptyState, Button, Badge } from '../components/ui';
 import { formatCountdown, numberFormat } from '../lib/utils';
-import type { Alert, Block, Stats } from '../lib/api';
-import { format } from 'date-fns';
+import type { Alert, Block, Dashboard, Host, Stats } from '../lib/api';
+import { format, formatDistanceToNowStrict } from 'date-fns';
 
 interface Props {
   stats: Stats | null;
@@ -12,6 +12,9 @@ interface Props {
   blocks: Block[];
   now: number;
   loading: boolean;
+  mode: Dashboard['mode'] | null;
+  hosts: Host[];
+  onOpenSetup: () => void;
   onOpenAbout: () => void;
   onOpenEvents: () => void;
   onAnalyze: (alert: Alert) => void;
@@ -19,7 +22,9 @@ interface Props {
 
 const INTRO_KEY = 'sentinel.introDismissed';
 
-export default function Overview({ stats, alerts, blocks, now, loading, onOpenAbout, onOpenEvents, onAnalyze }: Props) {
+export default function Overview({ stats, alerts, blocks, now, loading, mode, hosts, onOpenSetup, onOpenAbout, onOpenEvents, onAnalyze }: Props) {
+  const demo = mode !== 'live';
+  const sample = demo ? ' · sample data' : '';
   const [showIntro, setShowIntro] = useState(() => {
     try { return localStorage.getItem(INTRO_KEY) !== '1'; } catch { return true; }
   });
@@ -38,13 +43,62 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
 
   return (
     <div className="space-y-6">
+      {demo && mode && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-warning/25 bg-warning/[0.05] px-5 py-3">
+          <p className="flex items-center gap-2 text-sm text-ink-muted">
+            <PlugZap className="h-4 w-4 shrink-0 text-warning" />
+            No server is connected yet, so this dashboard is showing <span className="font-medium text-ink">sample data</span>.
+          </p>
+          <Button onClick={onOpenSetup}>Connect a server <ArrowRight className="h-4 w-4" /></Button>
+        </Card>
+      )}
+
+      {!demo && hosts.length > 0 && (
+        <Card className="min-w-0">
+          <CardHeader title="Monitored servers" description="Each server sends a heartbeat every minute" />
+          <div className="overflow-x-auto border-t border-line">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="text-left text-xs text-ink-muted">
+                <tr>
+                  <th className="px-5 py-2.5 font-medium">Server</th>
+                  <th className="px-5 py-2.5 font-medium">Status</th>
+                  <th className="px-5 py-2.5 font-medium">Last heartbeat</th>
+                  <th className="px-5 py-2.5 text-right font-medium">CPU</th>
+                  <th className="px-5 py-2.5 text-right font-medium">Log lines / min</th>
+                  <th className="px-5 py-2.5 font-medium">Mode</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hosts.map((h) => (
+                  <tr key={h.name} className="border-t border-line">
+                    <td className="px-5 py-3"><span className="flex items-center gap-2 font-medium text-ink"><Server className="h-4 w-4 text-ink-faint" />{h.name}</span></td>
+                    <td className="px-5 py-3">
+                      <span className={`inline-flex items-center gap-1.5 text-xs ${h.online ? 'text-good' : 'text-warning'}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${h.online ? 'bg-good' : 'bg-warning'}`} />
+                        {h.online ? 'Online' : 'Offline'}
+                      </span>
+                    </td>
+                    <td className="px-5 py-3 text-ink-muted">{formatDistanceToNowStrict(new Date(h.lastSeen), { addSuffix: true })}</td>
+                    <td className="px-5 py-3 text-right tabular-nums text-ink">{h.cpuPercent !== undefined ? `${Math.round(h.cpuPercent)}%` : '—'}</td>
+                    <td className="px-5 py-3 text-right tabular-nums text-ink">{h.linesPerMinute !== undefined ? numberFormat.format(Math.round(h.linesPerMinute)) : '—'}</td>
+                    <td className="px-5 py-3">{h.dryRun ? <Badge>Dry run</Badge> : <Badge className="text-ink">Enforcing</Badge>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
       {showIntro && (
         <Card className="relative border-accent/30 bg-accent/[0.06] p-5 pr-12">
           <h2 className="text-sm font-semibold text-ink">Welcome to SentinelLog Pro</h2>
           <p className="mt-1 max-w-3xl text-sm text-ink-muted">
             An open-source toolkit that watches Linux server logs, detects attacks such as SSH brute force, privilege
-            escalation and web exploits, and automatically blocks the offending IP addresses. This public demo shows
-            sample data; the log analyzer works on any log line you paste.
+            escalation and web exploits, and automatically blocks the offending IP addresses.{' '}
+            {demo
+              ? 'Until a server is connected this dashboard shows sample data; the log analyzer works on any log line you paste.'
+              : 'The figures below are reported live by your connected servers.'}
           </p>
           <Button variant="ghost" className="mt-3 -ml-3 text-accent-soft hover:text-accent-soft" onClick={onOpenAbout}>
             How the project works <ArrowRight className="h-4 w-4" />
@@ -64,7 +118,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
         <StatTile
           label="Log events / min"
           value={stats?.logRatePerMinute ? numberFormat.format(stats.logRatePerMinute) : '—'}
-          hint="Across all monitored log files"
+          hint={demo ? 'Across all monitored log files' : 'Across online servers'}
           icon={Activity}
           loading={loading}
         />
@@ -82,14 +136,14 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
           icon={Ban}
           loading={loading}
         />
-        <StatTile label="Monitor uptime" value={stats?.uptime ?? '—'} hint="Since last service restart" icon={Clock} loading={loading} />
+        <StatTile label="Monitor uptime" value={stats?.uptime ?? '—'} hint={demo ? 'Since last service restart' : 'Longest-running online monitor'} icon={Clock} loading={loading} />
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2 min-w-0">
           <CardHeader
             title="CPU utilization"
-            description="Host CPU, last 60 minutes (UTC) · sample data"
+            description={`${demo ? 'Host CPU' : 'Average across servers, per minute'}, last 60 minutes (UTC)${sample}`}
             action={
               <div className="flex rounded-md border border-line p-0.5 text-xs" role="group" aria-label="View">
                 {(['chart', 'table'] as const).map((v) => (
@@ -108,7 +162,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
           />
           <div className="h-[280px] px-3 pb-4">
             {!stats?.cpuUsage?.length ? (
-              <EmptyState>{loading ? 'Loading telemetry…' : 'No telemetry available'}</EmptyState>
+              <EmptyState>{loading ? 'Loading telemetry…' : demo ? 'No telemetry available' : 'Waiting for the first heartbeat (sent every minute)'}</EmptyState>
             ) : cpuView === 'chart' ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={stats.cpuUsage} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
@@ -153,7 +207,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
         </Card>
 
         <Card className="min-w-0">
-          <CardHeader title="Detections by category" description="Share of detections · sample data" />
+          <CardHeader title="Detections by category" description={`Share of detections, last 24 hours${sample}`} />
           <div className="space-y-4 px-5 pb-5">
             {stats?.threatDistribution?.length ? (
               stats.threatDistribution.map((t) => (
@@ -168,7 +222,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
                 </div>
               ))
             ) : (
-              <EmptyState>{loading ? 'Loading…' : 'No data'}</EmptyState>
+              <EmptyState>{loading ? 'Loading…' : demo ? 'No data' : 'No threats detected in the last 24 hours'}</EmptyState>
             )}
           </div>
         </Card>
@@ -187,7 +241,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
                 <SeverityBadge severity={a.type} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm text-ink" title={a.message}>{a.message}</p>
-                  <p className="mt-0.5 text-xs text-ink-faint">{a.source} · {format(new Date(a.timestamp), 'HH:mm:ss')}</p>
+                  <p className="mt-0.5 text-xs text-ink-faint">{a.host ? `${a.host} · ` : ''}{a.source} · {format(new Date(a.timestamp), 'HH:mm:ss')}</p>
                 </div>
                 <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onAnalyze(a)}>Analyze</Button>
               </li>
@@ -205,7 +259,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
                   <th className="px-5 py-2.5 font-medium">IP address</th>
                   <th className="px-5 py-2.5 font-medium">Reason</th>
                   <th className="px-5 py-2.5 font-medium">Action</th>
-                  <th className="px-5 py-2.5 text-right font-medium">Expires in</th>
+                  <th className="whitespace-nowrap px-5 py-2.5 text-right font-medium">Expires in</th>
                 </tr>
               </thead>
               <tbody>
@@ -213,7 +267,7 @@ export default function Overview({ stats, alerts, blocks, now, loading, onOpenAb
                   <tr key={b.ip} className="border-t border-line">
                     <td className="px-5 py-3 font-mono text-[13px] text-ink">{b.ip}</td>
                     <td className="px-5 py-3 text-ink-muted">{b.reason}</td>
-                    <td className="px-5 py-3"><span className="font-mono text-xs text-ink-muted">iptables DROP</span></td>
+                    <td className="px-5 py-3">{b.dryRun ? <Badge>Dry run</Badge> : <span className="font-mono text-xs text-ink-muted">iptables DROP</span>}</td>
                     <td className="px-5 py-3 text-right font-mono text-[13px] tabular-nums text-ink">{formatCountdown(b.expiry, now)}</td>
                   </tr>
                 ))}

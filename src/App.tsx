@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, type ComponentType } from 'react';
 import { LayoutDashboard, ListTree, FileSearch, Info, BookOpen, Shield, RefreshCw, Github, WifiOff } from 'lucide-react';
 import { formatDistanceToNowStrict } from 'date-fns';
 import { cn } from './lib/utils';
-import { analyzeLog, getJSON, REPO_URL, type Alert, type AnalysisResult, type Block, type Stats } from './lib/api';
+import { analyzeLog, getJSON, REPO_URL, type Alert, type AnalysisResult, type Block, type Dashboard, type Host, type Stats, type StorageStatus } from './lib/api';
 import { Badge, Button, PageHeader } from './components/ui';
 import Overview from './pages/Overview';
 import Events from './pages/Events';
@@ -37,11 +37,27 @@ function pageFromHash(): Page {
   return (ALL_PAGES.some((p) => p.id === h) ? h : 'overview') as Page;
 }
 
+function ModeBadge({ mode, onlineCount, totalHosts, onClick }: { mode: Dashboard['mode'] | null; onlineCount: number; totalHosts: number; onClick: () => void }) {
+  if (!mode) return null;
+  const live = mode === 'live';
+  return (
+    <button type="button" onClick={onClick} className="hidden sm:inline-flex" title={live ? 'Showing data reported by your servers' : 'No server connected yet: showing sample data. Click to connect one.'}>
+      <Badge className={cn(live && onlineCount > 0 && 'text-good ring-good/30', live && onlineCount === 0 && 'text-warning ring-warning/30')}>
+        {live && <span className={cn('h-1.5 w-1.5 rounded-full', onlineCount ? 'bg-good animate-pulse' : 'bg-warning')} />}
+        {live ? (onlineCount ? `Live · ${onlineCount}/${totalHosts} online` : 'Live · offline') : 'Demo data'}
+      </Badge>
+    </button>
+  );
+}
+
 export default function App() {
   const [page, setPageState] = useState<Page>(pageFromHash);
   const [stats, setStats] = useState<Stats | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [blocks, setBlocks] = useState<Block[]>([]);
+  const [mode, setMode] = useState<Dashboard['mode'] | null>(null);
+  const [hosts, setHosts] = useState<Host[]>([]);
+  const [storage, setStorage] = useState<StorageStatus | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -68,32 +84,31 @@ export default function App() {
 
   const fetchData = useCallback(async () => {
     setIsRefreshing(true);
-    const results = await Promise.allSettled([
-      getJSON<Stats>('/api/stats'),
-      getJSON<Alert[]>('/api/alerts'),
-      getJSON<Block[]>('/api/active-blocks'),
-    ]);
-    const [s, a, b] = results;
-    if (s.status === 'fulfilled') setStats(s.value);
-    if (a.status === 'fulfilled') setAlerts(a.value);
-    if (b.status === 'fulfilled') setBlocks(b.value);
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    if (failed) {
-      console.error('Failed to fetch data:', results.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map((r) => r.reason));
-      setFetchError(failed === results.length
-        ? 'The monitoring API is unreachable. Data may be missing or out of date.'
-        : 'Some data could not be loaded. Figures may be incomplete.');
-    } else {
+    try {
+      const d = await getJSON<Dashboard>('/api/dashboard');
+      setStats(d.stats);
+      setAlerts(d.alerts);
+      setBlocks(d.blocks);
+      setMode(d.mode);
+      setHosts(d.hosts);
+      setStorage(d.storage);
       setFetchError(null);
       setLastUpdated(new Date());
+    } catch (err) {
+      console.error('Failed to fetch data:', err);
+      setFetchError('The monitoring API is unreachable. Data may be missing or out of date.');
+    } finally {
+      setIsRefreshing(false);
     }
-    setIsRefreshing(false);
   }, []);
 
+  // Poll while the tab is visible; refresh immediately when it becomes visible again.
   useEffect(() => {
     fetchData();
-    const id = setInterval(fetchData, REFRESH_INTERVAL_MS);
-    return () => clearInterval(id);
+    const id = setInterval(() => { if (!document.hidden) fetchData(); }, REFRESH_INTERVAL_MS);
+    const onVisible = () => { if (!document.hidden) fetchData(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [fetchData]);
 
   useEffect(() => {
@@ -125,6 +140,14 @@ export default function App() {
   const current = ALL_PAGES.find((p) => p.id === page)!;
   const loading = stats === null && !fetchError;
   const isMonitoringPage = NAV[0].items.some((i) => i.id === page);
+  const onlineHosts = hosts.filter((h) => h.online).length;
+  const statusDot = fetchError ? 'bg-critical' : !lastUpdated ? 'bg-ink-faint' : mode === 'live' ? (onlineHosts ? 'bg-good' : 'bg-warning') : 'bg-ink-faint';
+  const statusText = fetchError
+    ? 'API unreachable'
+    : !lastUpdated ? 'Connecting…'
+    : mode === 'live'
+      ? (onlineHosts ? `${onlineHosts} server${onlineHosts > 1 ? 's' : ''} reporting` : 'Servers offline')
+      : 'No server connected (demo)';
 
   return (
     <div className="min-h-screen bg-page font-sans text-ink">
@@ -163,8 +186,8 @@ export default function App() {
         </nav>
         <div className="space-y-3 border-t border-line p-4">
           <div className="flex items-center gap-2 text-xs">
-            <span className={cn('h-2 w-2 rounded-full', fetchError ? 'bg-critical' : lastUpdated ? 'bg-good' : 'bg-ink-faint')} />
-            <span className="text-ink-muted">{fetchError ? 'API unreachable' : lastUpdated ? 'API connected' : 'Connecting…'}</span>
+            <span className={cn('h-2 w-2 rounded-full', statusDot)} />
+            <span className="text-ink-muted">{statusText}</span>
           </div>
           <a href={REPO_URL} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-xs text-ink-muted hover:text-ink">
             <Github className="h-3.5 w-3.5" /> View source on GitHub
@@ -186,7 +209,7 @@ export default function App() {
               </span>
             </div>
             <div className="flex items-center gap-3">
-              <Badge className="hidden sm:inline-flex" >Demo data</Badge>
+              <ModeBadge mode={mode} onlineCount={onlineHosts} totalHosts={hosts.length} onClick={() => setPage(mode === 'live' ? 'overview' : 'setup')} />
               <span className="hidden text-xs text-ink-faint md:inline" aria-live="polite">
                 {fetchError ? (
                   <span className="inline-flex items-center gap-1 text-critical"><WifiOff className="h-3.5 w-3.5" /> Sync failed</span>
@@ -234,6 +257,9 @@ export default function App() {
               blocks={blocks}
               now={now}
               loading={loading}
+              mode={mode}
+              hosts={hosts}
+              onOpenSetup={() => setPage('setup')}
               onOpenAbout={() => setPage('about')}
               onOpenEvents={() => setPage('events')}
               onAnalyze={analyzeAlert}
@@ -244,7 +270,7 @@ export default function App() {
             <Analyzer input={analysisInput} setInput={setAnalysisInput} result={analysisResult} busy={isAnalyzing} onAnalyze={runAnalysis} />
           )}
           {page === 'about' && <About />}
-          {page === 'setup' && <Setup />}
+          {page === 'setup' && <Setup mode={mode} hosts={hosts} storage={storage} />}
 
           <footer className="mt-12 border-t border-line pt-6 text-xs text-ink-faint">
             SentinelLog Pro · Open-source Linux log monitoring & automated threat response

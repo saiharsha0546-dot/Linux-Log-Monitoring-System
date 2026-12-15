@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { Check, Copy, CheckCircle2 } from 'lucide-react';
+import { Check, Copy, CheckCircle2, Circle, AlertTriangle } from 'lucide-react';
 import { Card, CardHeader } from '../components/ui';
+import { cn } from '../lib/utils';
+import type { Dashboard, Host, StorageStatus } from '../lib/api';
 
 function CodeBlock({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
@@ -46,11 +48,93 @@ const ENV: [string, string, string][] = [
   ['SENTINEL_WHITELIST', '—', 'IPs/CIDRs that are never blocked'],
   ['ALERT_WEBHOOK', '—', 'Slack-compatible webhook for alerts'],
   ['DRY_RUN', '0', 'Set to 1 to log firewall commands without running them'],
+  ['SENTINEL_API_URL', '—', 'Dashboard URL to report to'],
+  ['SENTINEL_API_TOKEN', '—', 'Must match SENTINEL_INGEST_TOKEN on the dashboard'],
+  ['SENTINEL_HOST_NAME', 'hostname', 'Server name shown on the dashboard'],
+  ['SENTINEL_REPORT_MIN_IMPACT', 'MEDIUM', 'Lowest impact level sent (LOW / MEDIUM / HIGH)'],
 ];
 
-export default function Setup() {
+function StatusItem({ done, warn, title, detail }: { done: boolean; warn?: boolean; title: string; detail: string }) {
+  return (
+    <li className="flex gap-3">
+      {done ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-good" />
+        : warn ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+        : <Circle className="mt-0.5 h-4 w-4 shrink-0 text-ink-faint" />}
+      <div>
+        <p className={cn('text-sm', done ? 'text-ink' : 'text-ink-muted')}>{title}</p>
+        <p className="text-xs text-ink-faint">{detail}</p>
+      </div>
+    </li>
+  );
+}
+
+function ConnectServer({ hosts, storage }: { hosts: Host[]; storage: StorageStatus | null }) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-dashboard.vercel.app';
+  const dbReady = !!storage?.configured && !storage.error;
+  const tokenReady = !!storage?.ingestEnabled;
+  const online = hosts.filter((h) => h.online);
+  return (
+    <Card className="min-w-0 xl:col-span-2">
+      <CardHeader
+        title="Connect a server to this dashboard"
+        description="The server pushes its detections, blocks and a heartbeat over HTTPS; the dashboard stores them in a database."
+      />
+      <div className="grid grid-cols-1 gap-6 px-5 pb-5 lg:grid-cols-3">
+        <div className="lg:border-r lg:border-line lg:pr-6">
+          <p className="mb-3 text-xs font-medium uppercase tracking-wider text-ink-faint">Status</p>
+          <ul className="space-y-3">
+            <StatusItem
+              done={dbReady}
+              warn={!!storage?.error}
+              title="Database connected"
+              detail={storage?.error ? storage.error : storage?.kind === 'redis' ? 'Upstash Redis' : storage?.kind === 'memory' ? 'In-memory (local development)' : 'Not configured'}
+            />
+            <StatusItem done={tokenReady} title="Ingest token set" detail={tokenReady ? 'SENTINEL_INGEST_TOKEN is configured' : 'SENTINEL_INGEST_TOKEN missing'} />
+            <StatusItem
+              done={online.length > 0}
+              warn={hosts.length > 0 && online.length === 0}
+              title="Server reporting"
+              detail={online.length ? online.map((h) => h.name).join(', ') : hosts.length ? 'Last heartbeat over 3 minutes ago' : 'No server has reported yet'}
+            />
+          </ul>
+        </div>
+        <div className="space-y-4 lg:col-span-2">
+          <Step n={1} title="On Vercel: add a free database">
+            <p className="text-xs leading-relaxed text-ink-muted">
+              Project → <span className="text-ink">Storage</span> → Create database → <span className="text-ink">Upstash for Redis</span> (free plan) → connect it to this project.
+              Vercel adds the <code className="font-mono text-accent-soft">KV_REST_API_URL</code> and <code className="font-mono text-accent-soft">KV_REST_API_TOKEN</code> variables automatically.
+            </p>
+          </Step>
+          <Step n={2} title="On Vercel: create a secret ingest token">
+            <p className="text-xs leading-relaxed text-ink-muted">Generate a random value, then add it under Project → Settings → Environment Variables as <code className="font-mono text-accent-soft">SENTINEL_INGEST_TOKEN</code> and redeploy.</p>
+            <CodeBlock code="openssl rand -hex 32" />
+          </Step>
+          <Step n={3} title="On your Linux server: point the monitor at this dashboard">
+            <CodeBlock code={`# /etc/sentinellog.env  (chmod 600)
+SENTINEL_API_URL=${origin}
+SENTINEL_API_TOKEN=<the same token as on Vercel>
+SENTINEL_HOST_NAME=web-01`} />
+            <p className="text-xs leading-relaxed text-ink-muted">
+              Add <code className="font-mono text-accent-soft">EnvironmentFile=/etc/sentinellog.env</code> to the systemd service below and restart it.
+              The server appears here within a minute.
+            </p>
+          </Step>
+          <Step n={4} title="Optional: test the connection">
+            <CodeBlock code={`curl -fsS -X POST ${origin}/api/ingest \
+  -H "Authorization: Bearer $SENTINEL_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"host":"test","heartbeat":{"cpuPercent":5}}'`} />
+          </Step>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+export default function Setup({ hosts, storage }: { mode: Dashboard['mode'] | null; hosts: Host[]; storage: StorageStatus | null }) {
   return (
     <div className="grid max-w-6xl grid-cols-1 gap-6 xl:grid-cols-2">
+      <ConnectServer hosts={hosts} storage={storage} />
       <Card className="min-w-0">
         <CardHeader title="Install on a Linux server" description="Requires bash, python3 and iptables (root for enforcement)" />
         <div className="space-y-4 px-5 pb-5">
@@ -68,6 +152,7 @@ After=network.target
 
 [Service]
 ExecStart=/opt/sentinellog/scripts/monitor.sh
+EnvironmentFile=-/etc/sentinellog.env
 Environment=SENTINEL_WHITELIST=203.0.113.10
 Restart=on-failure
 User=root

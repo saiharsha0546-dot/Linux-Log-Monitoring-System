@@ -89,7 +89,8 @@ export default function About() {
           <div>
             <p className="text-sm font-semibold text-ink">Dashboard & API <span className="ml-1 font-mono text-xs font-normal text-accent-soft">api/index.ts · src/</span></p>
             <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-              A web dashboard visualises events, detections and active blocks. Its log analyzer uses Google Gemini when an
+              Each server pushes its detections, IP blocks and a heartbeat over HTTPS to this site, which stores them in a
+              database. The dashboard visualises those events, detections and active blocks. Its log analyzer uses Google Gemini when an
               API key is configured, and a built-in rule engine otherwise, to explain a log entry and recommend next steps.
             </p>
           </div>
@@ -141,11 +142,12 @@ export default function About() {
       <Card className="flex items-start gap-3 p-4">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent-soft" />
         <div className="text-sm text-ink-muted">
-          <p className="font-medium text-ink">About this demo</p>
+          <p className="font-medium text-ink">Live data and demo data</p>
           <p className="mt-1">
-            This public deployment is not connected to a real server, so the charts, events and blocked IPs are generated
-            sample data. The log analyzer is fully functional. To monitor your own server, run the scripts from the
-            repository on a Linux host. See <span className="text-ink">Setup &amp; docs</span>.
+            When a Linux server runs the monitor with dashboard reporting enabled, it sends its detections, IP blocks and a
+            heartbeat to this site every few seconds, and the dashboard shows that live data (marked "Live" at the top).
+            Until a server reports in, the dashboard shows generated sample data (marked "Demo data"). The log analyzer
+            always works on any log line you paste. See <span className="text-ink">Setup &amp; docs</span> to connect a server.
           </p>
         </div>
       </Card>

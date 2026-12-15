@@ -57,7 +57,24 @@ Without `GEMINI_API_KEY` the AI SOC Analyst still works using the built-in rule-
 ### 2. Dashboard (Vercel)
 The frontend is deployed as static files and `api/index.ts` runs as a serverless function (`vercel.json` rewrites `/api/*` to it). To enable Gemini, add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) under **Project → Settings → Environment Variables** and redeploy. The key is only read server-side; it is never bundled into the browser code.
 
-### 3. Log monitor (Linux host)
+### 3. Live data: connect a server to the dashboard
+Until a server reports in, the dashboard shows sample data ("Demo data"). To show real data:
+
+1. **Vercel → Storage → Create database → Upstash for Redis** (free plan) and connect it to the project. This adds `KV_REST_API_URL` / `KV_REST_API_TOKEN`.
+2. Generate a secret (`openssl rand -hex 32`) and add it as **`SENTINEL_INGEST_TOKEN`** under Project → Settings → Environment Variables. Redeploy.
+3. On the Linux server, create `/etc/sentinellog.env` (`chmod 600`):
+   ```env
+   SENTINEL_API_URL=https://linux-log-monitoring-system.vercel.app
+   SENTINEL_API_TOKEN=<same value as SENTINEL_INGEST_TOKEN>
+   SENTINEL_HOST_NAME=web-01
+   ```
+   and add `EnvironmentFile=/etc/sentinellog.env` to the systemd unit (or export the variables before running `monitor.sh`).
+
+The monitor then sends detections (MEDIUM and HIGH impact by default), IP blocks/unblocks and a heartbeat every minute to `POST /api/ingest`. Raw log lines never leave the server, only the parsed details (IP, username, command, request path). Note that the dashboard is public: anyone with the link can see these events. `DELETE /api/ingest` (same token) clears all live data.
+
+The Setup & docs page of the dashboard shows a checklist of which steps are done.
+
+### 4. Log monitor (Linux host)
 ```bash
 chmod +x scripts/monitor.sh scripts/*.py
 DRY_RUN=1 sudo -E scripts/monitor.sh    # try it first: firewall commands are only logged
@@ -71,10 +88,14 @@ sudo scripts/monitor.sh                 # enforce iptables blocks
 | `BLOCK_DURATION_MINUTES` | `30` | How long an IP stays blocked |
 | `SENTINEL_WHITELIST` | – | Comma-separated IPs/CIDRs never blocked (private and loopback ranges are always protected) |
 | `DRY_RUN` | `0` | Log `iptables` commands instead of running them |
+| `SENTINEL_API_URL` / `SENTINEL_API_TOKEN` | – | Report to the web dashboard (see step 3) |
+| `SENTINEL_HOST_NAME` | hostname | Server name shown on the dashboard |
+| `SENTINEL_REPORT_MIN_IMPACT` | `MEDIUM` | Lowest impact sent to the dashboard |
+| `HEARTBEAT_INTERVAL` | `60` | Seconds between heartbeats |
 
 Stopping the monitor (Ctrl+C / `systemctl stop`) removes every temporary block it added.
 
-### 4. Tests
+### 5. Tests
 ```bash
 npm run lint   # TypeScript type check
 npm test       # API tests + Python detection/remediation tests

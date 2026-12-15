@@ -78,7 +78,10 @@ export default function Events({ alerts, loading, failed, onAnalyze }: {
                   {format(new Date(a.timestamp), 'HH:mm:ss')}
                 </td>
                 <td className="px-4 py-3"><SeverityBadge severity={a.type} /></td>
-                <td className="px-4 py-3 text-ink-muted">{a.source}</td>
+                <td className="px-4 py-3 text-ink-muted">
+                  {a.source}
+                  {a.host && <span className="block text-xs text-ink-faint">{a.host}</span>}
+                </td>
                 <td className="px-4 py-3 text-ink">{a.message}</td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onAnalyze(a)} aria-label={`Analyze: ${a.message}`}>

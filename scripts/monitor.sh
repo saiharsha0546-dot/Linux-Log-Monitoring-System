@@ -7,6 +7,8 @@
 #   LOG_FILES       space-separated list of log files (default: common syslog/auth/web logs)
 #   ALERT_WEBHOOK   Slack-compatible incoming webhook URL (optional)
 #   DRY_RUN=1       remediation engine only logs firewall commands
+#   SENTINEL_API_URL / SENTINEL_API_TOKEN
+#                   send detections, blocks and heartbeats to the web dashboard
 # --------------------------------------------------
 set -uo pipefail
 
@@ -43,6 +45,11 @@ done
 
 echo "[*] SentinelLog Pro Monitoring Started on $HOSTNAME"
 echo "[*] Monitoring: ${READABLE[*]}"
+if [[ -n "${SENTINEL_API_URL:-}" && -n "${SENTINEL_API_TOKEN:-}" ]]; then
+    echo "[*] Reporting to dashboard: $SENTINEL_API_URL (host: ${SENTINEL_HOST_NAME:-$HOSTNAME})"
+else
+    echo "[*] Dashboard reporting off (set SENTINEL_API_URL and SENTINEL_API_TOKEN to enable)"
+fi
 
 json_escape() {
     python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"

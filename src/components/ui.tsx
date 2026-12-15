@@ -53,7 +53,7 @@ const SEVERITY: Record<Severity, { label: string; icon: Icon; className: string 
 export function SeverityBadge({ severity }: { severity: Severity }) {
   const s = SEVERITY[severity];
   return (
-    <span className={cn('inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset', s.className)}>
+    <span className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset', s.className)}>
       <s.icon className="h-3 w-3" />
       {s.label}
     </span>
@@ -62,7 +62,7 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
 
 export function Badge({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <span className={cn('inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-muted ring-1 ring-inset ring-white/10', className)}>
+    <span className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-muted ring-1 ring-inset ring-white/10', className)}>
       {children}
     </span>
   );
